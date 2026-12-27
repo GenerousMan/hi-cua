@@ -1,0 +1,35 @@
+{
+  "name": "@hi-harness-labs/hi-cua",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-device computer use for hi harness",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "files": [
+    "index.js",
+    "dist/bridge.js",
+    "dist/THIRD_PARTY.txt"
+  ],
+  "hhPlugin": {
+    "kind": "extension",
+    "entry": "index.js",
+    "runtimeApi": "^1.1.0",
+    "permissions": [
+      "hooks:listen",
+      "devices:invoke"
+    ]
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test",
+    "pack": "npm run build && npm test && npm pack --ignore-scripts"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "esbuild": "0.27.4",
+    "zod": "4.6.7"
+  }
+}
