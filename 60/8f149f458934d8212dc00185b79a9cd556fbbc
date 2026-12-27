@@ -1,0 +1,41 @@
+service.mjs
+  s_105fee665d1608::t_75bcce826f72c6 9-11,24,37-48,93-97,106
+  s_105fee665d1608::t_d09a51b8abe078 81,84,102,105,107,114-115,119,122,132,135,142,144,147,155,158-159,161-164,168-169
+index.js
+  s_105fee665d1608::t_d09a51b8abe078 7,10
+mcp.mjs
+  s_105fee665d1608::t_d09a51b8abe078 1-7,12-35
+  s_105fee665d1608::t_75bcce826f72c6 8-11
+bridge.mjs
+  s_105fee665d1608::t_d09a51b8abe078 5,10,16,41-43,45-48,89
+  s_105fee665d1608::t_c67808fe1152bc 103
+package.json
+  s_105fee665d1608::t_d09a51b8abe078 3,12,17,33-36
+README.md
+  s_105fee665d1608::t_75bcce826f72c6 3,5,7,12,15-19,21,23,25,27-30,32,34,36-43
+  s_105fee665d1608::t_8e42eb87562d3b 44-45,47
+plugin.test.mjs
+  s_105fee665d1608::t_75bcce826f72c6 85-88,147-152,166-167
+  s_105fee665d1608::t_d09a51b8abe078 7-8,39,81-84,89
+  s_105fee665d1608::t_af03f4525f1d6e 168-169
+build.mjs
+  s_105fee665d1608::t_d09a51b8abe078 6-9
+package-lock.json
+  s_105fee665d1608::t_74c981a3cb7bfb 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "608f149f458934d8212dc00185b79a9cd556fbbc",
+  "prompts": {},
+  "sessions": {
+    "s_105fee665d1608": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b03d-dc8e-7071-95c0-e0e8d66ad5d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Juntao <jijuntao@xiaohongshu.com>"
+    }
+  }
+}
