@@ -1,28 +1,19 @@
-import { Client } from '@modelcontextprotocol/client';
-import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { service, tools } from './service.mjs';
+import { createSession, tools } from './service.mjs';
 
 function connect(ctx, runId) {
   const turn = new AbortController();
   const signal = AbortSignal.any([ctx.signal, turn.signal]);
-  const { server, release } = service(ctx.devices, signal);
-  const client = new Client({ name: 'hi-cua-plugin', version: '0.1.0' });
-  const [left, right] = InMemoryTransport.createLinkedPair();
-  const ready = server.connect(left).then(() => client.connect(right));
+  const session = createSession(ctx.devices);
   let directory, previous;
 
   return {
     runId,
     async invoke(name, args) {
-      await ready;
-      signal.throwIfAborted();
-      const result = await client.callTool({ name, arguments: args }, undefined, { signal });
-      const data = JSON.parse(result.content.find((part) => part.type === 'text').text);
-      const image = result.content.find((part) => part.type === 'image');
+      const { image, ...data } = await session.invoke(name, args, signal);
       if (!image) return data;
 
       // The plugin tool API returns JSON. Pi reads the latest image on its
@@ -47,11 +38,14 @@ function connect(ctx, runId) {
     async close() {
       turn.abort();
       try {
-        const results = await Promise.allSettled([client.close(), server.close(), release()]);
-        if (!ctx.signal.aborted && results.some((r) => r.status === 'rejected'))
-          console.warn('Computer use session disconnected during cleanup');
+        if (!ctx.signal.aborted) await session.release();
+      } catch {
+        console.warn('Computer use session disconnected during cleanup');
       } finally {
-        if (directory) await rm(await directory, { recursive: true, force: true });
+        if (directory) {
+          const path = await directory.catch(() => undefined);
+          if (path) await rm(path, { recursive: true, force: true });
+        }
       }
     },
   };
@@ -92,7 +86,7 @@ export async function activate(ctx) {
         origin.backgroundTask ||
         origin.freshBackground ||
         origin.goalSession ||
-        (origin.trigger && origin.trigger.kind !== 'human')
+        origin.trigger?.kind !== 'human'
       )
         return { ok: false, error: 'interactive_chat_required' };
 
@@ -106,7 +100,7 @@ export async function activate(ctx) {
         return await session.invoke(spec.name, input);
       } catch {
         await close();
-        return { ok: false, error: 'connection_lost', outcome: 'unknown' };
+        return { ok: false, error: ctx.signal.aborted ? 'turn_ended' : 'screenshot_unavailable' };
       } finally {
         busy = false;
         if (session)

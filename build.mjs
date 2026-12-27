@@ -3,8 +3,10 @@ import { build } from 'esbuild';
 
 // Local trials install self-contained modules, without resolving node_modules.
 const result = await build({
-  entryPoints: ['bridge.mjs'],
-  outfile: 'dist/bridge.js',
+  entryPoints: ['bridge.mjs', 'mcp.mjs'],
+  outdir: 'dist',
+  splitting: true,
+  chunkNames: 'shared',
   format: 'esm',
   platform: 'node',
   target: 'node22',

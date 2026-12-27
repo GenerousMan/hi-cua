@@ -4,7 +4,8 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import test from 'node:test';
 import { activate } from './bridge.mjs';
-import { service, tools } from './service.mjs';
+import { tools } from './service.mjs';
+import { createCuaServer } from './mcp.mjs';
 
 const mac = { id: 'mac', name: 'Mac', platform: 'macos' };
 const phone = { id: 'android', name: 'Phone', platform: 'android' };
@@ -35,7 +36,7 @@ function adapter() {
 }
 
 async function mcp(t, devices) {
-  const { server } = service(devices, new AbortController().signal);
+  const server = createCuaServer(devices, new AbortController().signal);
   const client = new Client({ name: 'contract-test', version: '1.0.0' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(() => Promise.all([client.close(), server.close()]));
@@ -77,7 +78,15 @@ test('MCP discovery, image transport, window binding and switching between devic
     mac.id,
     { type: 'click', appId: window.appId, windowId: 7, x: 2, y: 3 },
   ]);
-  await call('observe', { ...window, windowId: 8 });
+  assert.equal((await call('click', click)).error, 'observe_again');
+  const { observationId } = await call('observe', { ...window, windowId: 8 });
+  const key = { observationId, key: 'l', modifiers: ['cmd'] };
+  assert.equal((await call('key', key)).ok, true);
+  assert.deepEqual(devices.calls.at(-1), [
+    mac.id,
+    { type: 'key', appId: window.appId, windowId: 8, key: 'l', modifiers: ['cmd'] },
+  ]);
+  assert.equal((await call('key', key)).error, 'observe_again');
   assert.equal((await call('click', click)).error, 'observe_again');
   const app = { deviceId: phone.id, appId: window.appId };
   await call('open', app);
@@ -135,7 +144,12 @@ async function extension(t, devices) {
     call: (name, input = {}, runId = 'turn', extra) =>
       handlers.get('cua_' + name)({
         runId,
-        origin: { runId, conversationId: 'c', ...extra },
+        origin: {
+          runId,
+          conversationId: 'c',
+          trigger: { kind: 'human', messageId: 'm' },
+          ...extra,
+        },
         input,
       }),
     end: (state) => event({ type: 'turn.updated', turn: { runId: 'turn', state } }),
@@ -147,6 +161,10 @@ test('the JSON bridge owns a private image for only the active turn', async (t) 
   const { call, end } = await extension(t, devices);
   assert.equal(
     (await call('devices', {}, 'turn', { backgroundTask: true })).error,
+    'interactive_chat_required',
+  );
+  assert.equal(
+    (await call('devices', {}, 'turn', { trigger: undefined })).error,
     'interactive_chat_required',
   );
   await call('devices');

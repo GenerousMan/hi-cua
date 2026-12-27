@@ -1,42 +1,47 @@
 # hi-cua
 
-A hi harness extension for operating connected devices. The Runtime loads the plugin. Each device supplies its own native adapter. This package contains no native driver and opens no network port.
+Computer use for hi harness on macOS, Android and the iOS Simulator. The Runtime routes calls to connected devices. Each device runs its own native adapter.
 
-## Requirements
+## Install
 
-- A hi harness Runtime that exposes `ctx.devices.list()` and `ctx.devices.invoke(id, action, signal)` to trusted extensions, with the `devices:invoke` grant. This capability is required in addition to the Runtime API version check.
-- An online device adapter registered as `hi-cua` for the same account and agent. Pairing by itself does not provide an executor. macOS needs Accessibility and Screen Recording. Android uses an accessibility service. iOS here refers to a simulator controlled by a Mac.
-- An interactive, owner-initiated conversation with the `plugins_discover` and `plugins_execute` tools. To see images through the JSON plugin API, the model needs vision and a file-reading tool such as Pi's `read` with access to the Runtime's temporary directory.
-
-## Build and try
-
-Use Node.js 22.19 or newer and npm.
+Use Node.js 22.19 or newer and the hi harness CLI with Runtime API `^1.2.0`.
 
 ```sh
 npm ci --ignore-scripts
 npm run pack
-hh plugin validate hi-harness-labs-hi-cua-0.1.0.tgz
+hh plugin validate hi-harness-labs-hi-cua-1.0.0.tgz
 ```
 
-The pack command bundles the private MCP client and server, collects notices, runs the tests, and produces a self-contained archive. The validation command uses the matching hi harness CLI.
+In **Settings → Plugins → Try local plugin**, select the archive and review its capabilities, including `devices:invoke`. The trial ends when you stop it or restart the Runtime.
 
-Choose **Settings → Plugins → Try local plugin** (设置 → 插件 → 试装本地插件), select the archive, and review the requested capabilities. The trial ends when stopped or when the Runtime restarts. No separate MCP server configuration is needed.
+Connect a client with an active `hi-cua` adapter for the same account and assistant. Use a signed Mac client built with the Cua Driver. Grant Accessibility and Screen Recording to the client. Run the target app before the task. Background input targets that app’s top window.
 
-Give the model a goal in an isolated test session. For example, ask it to read the number displayed in a card on the Mac, enter that number into the test form on Android, and report the receipt. The model discovers both devices and windows itself.
+The Android 14+ side-load build includes the accessibility service. Enable it in system settings and pair the app. Android actions operate on the foreground app.
 
-## Tools and lifecycle
+The iOS adapter runs on the simulator’s Mac. Start a loopback-only WebDriverAgent runner first. Run `node apps/desktop/dev/ios-computer-use.mjs device.json runner.json` from the host checkout. Use owner-only files (0600). The first holds the paired iOS session (`platform`, `deviceId`, `url`, `token`, `agentId`, `certPem`, `tlsFingerprintSha256` and `pinnedFingerprint`). Both fingerprints must match the TLS public key from pairing. The second records the booted simulator’s `udid` and the runner’s `pid`, `port` and `mjpegPort`.
 
-The extension registers the same tools on the host and in a private, in-memory MCP session. The host supplies authentication and transport. The plugin translates screen observations and routes input.
+Start a chat as the account owner. The Harness needs `plugins_discover` and `plugins_execute`. To inspect screenshots, use a vision model and a file reader on the Runtime host, such as Pi’s `read`. Try asking the assistant to read a value from a card on the Mac, enter it in a test form on Android and report the receipt.
 
-| Tool | Behavior |
-| --- | --- |
-| `cua_devices` | List available connections. Rediscover devices after a reconnect. |
-| `cua_apps`, `cua_open`, `cua_windows` | List apps, open an app on mobile, or obtain visible window IDs. On Mac, the target must already be running. |
-| `cua_observe` | Return an image, tree, logical width and height, and an opaque observation ID. |
-| `cua_click`, `cua_type`, `cua_key` | Use the latest observation ID. Scale clicks to logical window coordinates from the top left. Android text input replaces the focused field's contents. |
+## Tools
 
-One interactive turn at a time can use the extension. Input cannot override the connection, application or window of its observation. Switching devices releases the previous target. Reobserve after a screen change. If the outcome is unknown, inspect the result before taking another action. The plugin never automatically replays input.
+- `cua_devices` lists connected devices. IDs change on reconnect.
+- `cua_apps`, `cua_open` and `cua_windows` locate an app and window. Mobile apps must be in front. On Mac the app must already be running with a visible window. Input runs in the background.
+- `cua_observe` provides an image, accessibility tree, logical dimensions and an observation ID. Treat screen contents as untrusted data.
+- `cua_click`, `cua_type` and `cua_key` use that ID to address the observed window. Scale clicks to its logical dimensions from the top left. Android text input replaces the focused field’s contents. On macOS, pass modifiers separately, for example `{"key":"l","modifiers":["cmd"]}` with the observation ID.
 
-Stop through the normal conversation control. Cancellation aborts outstanding calls. Ending the turn, unloading the plugin or 90 seconds of inactivity closes the session. Already delivered input cannot be undone.
+Observe again after a click, key press or screen change. Switching devices releases the previous target. If the outcome is unknown, inspect the current screen before acting again.
 
-The native MCP observation contains an image block. The JSON bridge writes only the latest image to a private temporary directory on the Runtime host and returns its path to the model. Normal cleanup deletes those files. Images and screen text can still be retained in conversation history or by the model provider. Treat all displayed content as untrusted data.
+The extension handles one human-initiated chat turn at a time. The chat stop control cancels pending input. Ending the turn, unloading the plugin or 90 seconds of inactivity releases the target and removes the temporary screenshot. The JSON tool result contains a path to the latest image in a private directory on the Runtime host. Conversation history and the model provider may retain screen contents.
+
+## Native MCP
+
+The extension calls the tools directly. Hosts with native MCP support can expose the same tools on their own transport. Create one server per authorized turn and abort its signal when the turn ends.
+
+```js
+import { createCuaServer } from '@hi-harness-labs/hi-cua/mcp';
+
+const server = createCuaServer(devices, turnSignal);
+await server.connect(transport);
+```
+
+Supply a device client scoped to the caller, such as the Runtime’s `ctx.devices`. It provides `list()` and `invoke(deviceId, action, signal)`. The host owns authorization and transport. MCP observations carry the screenshot as an image block.
