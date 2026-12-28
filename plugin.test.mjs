@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import test from 'node:test';
@@ -132,6 +133,12 @@ test('MCP validates a sequence before input and returns one new observation', as
   );
   assert.equal((await act([...actions, { ...actions[0], y: 16 }])).error, 'point_out_of_bounds');
   const drag = actions.at(-1);
+  const swipe = actions.at(-2);
+  assert.deepEqual(await act([...actions, { ...swipe, durationMs: 500 }]), {
+    ok: false,
+    error: 'unsupported_action',
+    completedActions: 0,
+  });
   assert.equal((await act([...actions, { ...drag, toX: 32 }])).error, 'point_out_of_bounds');
   assert.equal((await act([...actions, { ...drag, toX: drag.fromX }])).error, 'invalid_arguments');
   assert.equal(
@@ -156,6 +163,153 @@ test('MCP validates a sequence before input and returns one new observation', as
   );
   assert.equal((await act(actions)).error, 'observe_again');
   assert.equal((await call('click', { observationId: result.observationId, x: 1, y: 1 })).ok, true);
+});
+
+test('mobile swipes accept movement durations alone and in a sequence', async (t) => {
+  const devices = adapter();
+  const call = await mcp(t, devices);
+  await call('devices');
+  const target = { ...window, deviceId: phone.id };
+  const { observationId } = await call('observe', target);
+  const swipe = { fromX: 2, fromY: 8, toX: 3, toY: 1, durationMs: 500 };
+  assert.equal(
+    (await call('swipe', { ...swipe, observationId, durationMs: 99 })).error,
+    'invalid_arguments',
+  );
+  assert.equal((await call('swipe', { ...swipe, observationId })).ok, true);
+  const next = await call('observe', target);
+  const actions = [{ ...swipe, type: 'swipe', durationMs: 900 }];
+  assert.equal(
+    (await call('act', { observationId: next.observationId, actions })).completedActions,
+    1,
+  );
+  assert.deepEqual(
+    devices.calls.filter(([, a]) => a.type === 'swipe').map(([, a]) => a.durationMs),
+    [500, 900],
+  );
+});
+
+test('mobile screen observations follow the foreground after input and bind to its actual window', async (t) => {
+  const devices = adapter();
+  const call = await mcp(t, devices);
+  const invoke = devices.invoke.bind(devices);
+  const screen = { deviceId: phone.id };
+  const launcher = { appId: 'launcher', windowId: 0, width: 32, height: 16 };
+  const dialog = { appId: 'confirmation', windowId: 9, width: 16, height: 32 };
+  let active = launcher;
+  devices.invoke = async (id, action) => {
+    const reply = await invoke(id, action);
+    if (action.type === 'windows') return { ok: true, windows: [{ ...active, path: 'ignored' }] };
+    if (action.type === 'observe') return { ...reply, ...active };
+    if (action.type === 'click') active = dialog;
+    return reply;
+  };
+  await call('devices');
+  assert.deepEqual(await call('windows', screen), { ok: true, windows: [launcher] });
+  assert.deepEqual(devices.calls.at(-2), [phone.id, { type: 'windows' }]);
+  const before = await call('observe', screen);
+  assert.equal(before.appId, launcher.appId);
+  assert.equal(before.windowId, 0);
+  const click = { type: 'click', x: 24, y: 4 };
+  const after = await call('act', { observationId: before.observationId, actions: [click] });
+  assert.equal(after.completedActions, 1);
+  assert.equal(after.appId, dialog.appId);
+  assert.equal(after.windowId, dialog.windowId);
+  assert.deepEqual(devices.calls.slice(-3), [
+    [phone.id, { type: 'observe' }],
+    [phone.id, { ...click, appId: launcher.appId, windowId: 0 }],
+    [phone.id, { type: 'observe' }],
+  ]);
+  const tap = { observationId: after.observationId, x: 2, y: 24 };
+  assert.equal((await call('click', { ...tap, x: 16 })).error, 'point_out_of_bounds');
+  assert.ok((await call('click', tap)).ok);
+  assert.deepEqual(devices.calls.at(-1), [
+    phone.id,
+    { type: 'click', appId: dialog.appId, windowId: 9, x: 2, y: 24 },
+  ]);
+});
+
+test('untargeted observation requires a mobile device and a complete frame identity', async (t) => {
+  const devices = adapter();
+  const call = await mcp(t, devices);
+  await call('devices');
+  const screen = { deviceId: phone.id };
+  const start = devices.calls.length;
+  for (const args of [
+    { deviceId: mac.id },
+    { ...window, windowId: 0 },
+    { ...screen, appId: 'app' },
+    { ...screen, windowId: 1 },
+  ])
+    assert.equal((await call('observe', args)).error, 'invalid_arguments');
+  assert.equal((await call('windows', { deviceId: mac.id })).error, 'invalid_arguments');
+  assert.equal(devices.calls.length, start);
+  assert.equal((await call('observe', screen)).error, 'invalid_device_reply');
+  assert.deepEqual(devices.calls.at(-1), [phone.id, { type: 'release' }]);
+  const invoke = devices.invoke.bind(devices);
+  devices.invoke = async (id, action) => ({
+    ...(await invoke(id, action)),
+    appId: 'actual.app',
+    windowId: 0,
+  });
+  const target = { ...window, ...screen };
+  assert.equal((await call('observe', target)).error, 'invalid_device_reply');
+  const frame = await call('observe', { ...target, appId: 'actual.app' });
+  assert.ok((await call('key', { observationId: frame.observationId, key: 'enter' })).ok);
+  assert.deepEqual(devices.calls.at(-1), [
+    phone.id,
+    { type: 'key', key: 'enter', appId: 'actual.app', windowId: 0 },
+  ]);
+});
+
+test('global keys need no window, respect platform support and can only end a sequence', async (t) => {
+  const devices = adapter();
+  const ios = { id: 'ios', platform: 'ios', name: 'Simulator' };
+  devices.list = async () => [mac, phone, ios];
+  const call = await mcp(t, devices);
+  const invoke = devices.invoke.bind(devices);
+  devices.invoke = async (id, action) => {
+    const reply = await invoke(id, action);
+    if (action.type === 'observe' && !action.appId)
+      return { ...reply, appId: 'launcher', windowId: 12 };
+    return reply;
+  };
+  await call('devices');
+  const screen = { deviceId: phone.id };
+  const start = devices.calls.length;
+  for (const args of [
+    { key: 'home' },
+    { ...screen, key: 'enter' },
+    { ...screen, key: 'home', observationId: 'stale' },
+    { ...screen, key: 'home', modifiers: ['cmd'] },
+    { deviceId: mac.id, key: 'home' },
+    { deviceId: ios.id, key: 'recents' },
+  ])
+    assert.equal((await call('key', args)).ok, false);
+  assert.equal(devices.calls.length, start);
+  for (const [deviceId, key] of [
+    [ios.id, 'home'],
+    [phone.id, 'back'],
+    [phone.id, 'recents'],
+  ]) {
+    assert.ok((await call('key', { deviceId, key })).ok);
+    assert.deepEqual(devices.calls.at(-1), [deviceId, { type: 'key', key }]);
+  }
+  const { observationId } = await call('observe', { ...window, ...screen });
+  const click = { type: 'click', x: 1, y: 2 };
+  const home = { type: 'key', key: 'home' };
+  const act = (actions) => call('act', { observationId, actions });
+  const before = devices.calls.length;
+  assert.equal((await act([click, home, click])).error, 'invalid_arguments');
+  assert.equal(devices.calls.length, before);
+  assert.equal((await act([click, home])).appId, 'launcher');
+  assert.deepEqual(devices.calls.slice(-2), [
+    [phone.id, home],
+    [phone.id, { type: 'observe' }],
+  ]);
+  const frame = await call('observe', window);
+  assert.ok((await call('key', { observationId: frame.observationId, key: 'home' })).ok);
+  assert.deepEqual(devices.calls.at(-1), [mac.id, { ...home, appId: window.appId, windowId: 7 }]);
 });
 
 test('a lost response prevents replay with the previous image', async (t) => {
@@ -238,6 +392,61 @@ test('a sequence stops on an uncertain input and distinguishes a failed final ca
     error: 'capture_failed',
     completedActions: 1,
   });
+});
+
+test('a focus change keeps the mobile session, invalidates the frame and exposes safe diagnostics', async (t) => {
+  const devices = adapter();
+  const { call } = await extension(t, devices);
+  const invoke = devices.invoke.bind(devices);
+  const screen = { deviceId: phone.id };
+  const surface = { appId: 'launcher', windowId: 1, width: 32, height: 16 };
+  let failure;
+  devices.invoke = async (id, action) => {
+    const reply = await invoke(id, action);
+    if (action.type === 'open')
+      return {
+        ok: false,
+        error: 'App did not receive focus',
+        foregroundAppId: surface.appId,
+        windows: [{ ...surface, title: 'untrusted' }],
+        image,
+        screenshotPath: '/untrusted',
+      };
+    if (failure && action.type === failure.type) return { ok: false, error: failure.error };
+    if (action.type === 'observe') return { ...reply, ...surface };
+    return reply;
+  };
+  await call('devices');
+  await call('devices', {}, 'other');
+  assert.deepEqual(await call('open', { ...screen, appId: 'target' }), {
+    ok: false,
+    error: 'App did not receive focus',
+    foregroundAppId: surface.appId,
+    windows: [surface],
+  });
+  assert.equal((await call('observe', screen, 'other')).error, 'device_busy');
+  assert.ok((await call('key', { ...screen, key: 'recents' })).ok);
+  const frame = await call('observe', screen);
+  failure = { type: 'type', error: 'Foreground app changed' };
+  const type = { observationId: frame.observationId, text: 'hello' };
+  assert.equal((await call('type', type)).error, failure.error);
+  assert.equal((await call('type', type)).error, 'observe_again');
+  const { observationId } = await call('observe', screen);
+  failure = { type: 'observe', error: 'Window not focused' };
+  assert.deepEqual(await call('act', { observationId, actions: [{ type: 'key', key: 'enter' }] }), {
+    ok: false,
+    error: failure.error,
+    completedActions: 1,
+  });
+  assert.equal(
+    devices.calls.some(([, action]) => action.type === 'release'),
+    false,
+  );
+  failure = { type: 'observe', error: 'locked' };
+  assert.equal((await call('observe', screen)).error, 'locked');
+  assert.deepEqual(devices.calls.at(-1), [phone.id, { type: 'release' }]);
+  failure = undefined;
+  assert.ok((await call('observe', screen, 'other')).ok);
 });
 
 test('discovery reports paired and unavailable devices without sending them commands', async (t) => {
@@ -335,6 +544,10 @@ test('independent runs can discover and act on different devices with private fr
     ],
   });
   assert.equal(last.completedActions, 2);
+  assert.equal(basename(first.screenshotPath), '1.png');
+  assert.equal(basename(last.screenshotPath), '2.png');
+  assert.equal(basename(other.screenshotPath), '1.png');
+  assert.notEqual(dirname(first.screenshotPath), dirname(other.screenshotPath));
   assert.deepEqual(await readFile(last.screenshotPath), Buffer.from(image.data, 'base64'));
   await assert.rejects(stat(first.screenshotPath), { code: 'ENOENT' });
   await end('succeeded');
@@ -350,6 +563,22 @@ test('independent runs can discover and act on different devices with private fr
   );
   await end('cancelled', 'other');
   await assert.rejects(stat(other.screenshotPath), { code: 'ENOENT' });
+});
+
+test('cancelling during the final render wait skips capture and preserves acknowledged inputs', async (t) => {
+  const devices = adapter();
+  const { call, end } = await extension(t, devices);
+  await call('devices');
+  const { observationId } = await call('observe', window);
+  const click = { type: 'click', x: 2, y: 3 };
+  const pending = call('act', { observationId, actions: [click, click] });
+  await new Promise(setImmediate);
+  await end('cancelled');
+  assert.deepEqual(await pending, { ok: false, error: 'turn_ended', completedActions: 2 });
+  assert.deepEqual(
+    devices.calls.slice(-3).map(([, action]) => action.type),
+    ['click', 'click', 'release'],
+  );
 });
 
 test('cancelling an in-flight turn aborts the adapter and releases the target', async (t) => {

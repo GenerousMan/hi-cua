@@ -1,7 +1,6 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { createSession, tools } from './service.mjs';
 
 function connect(ctx, targets) {
@@ -9,6 +8,7 @@ function connect(ctx, targets) {
   const signal = AbortSignal.any([ctx.signal, turn.signal]);
   const session = createSession(ctx.devices, targets);
   let directory, previous;
+  let frame = 0;
 
   return {
     invoke: (name, args) => session.invoke(name, args, signal),
@@ -19,7 +19,7 @@ function connect(ctx, targets) {
       directory ??= mkdtemp(join(tmpdir(), 'hi-cua-'));
       const root = await directory;
       signal.throwIfAborted();
-      const path = join(root, randomUUID() + (image.mimeType === 'image/jpeg' ? '.jpg' : '.png'));
+      const path = join(root, ++frame + (image.mimeType === 'image/jpeg' ? '.jpg' : '.png'));
       await writeFile(path, Buffer.from(image.data, 'base64'), { signal, mode: 0o600, flag: 'wx' });
       if (previous) await rm(previous, { force: true });
       previous = path;
