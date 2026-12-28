@@ -1,0 +1,39 @@
+service.mjs
+  s_105fee665d1608::t_6152f7d262d6a4 21-24,27-30,217-220
+  s_105fee665d1608::t_d4043572eb98df 90-97,103-111,140-141,148-149,160-162,165,178,183-185,213,226
+  s_105fee665d1608::t_4227badf3f74ba 98-102,113,115-135,169,212
+  s_105fee665d1608::t_b2b3090c0e6892 163,187,202,222
+  s_105fee665d1608::t_11b789d8cf2cce 166-168,223-225
+package.json
+  s_105fee665d1608::t_c0840eac741ddb 3
+README.md
+  s_105fee665d1608::t_c0840eac741ddb 12,19,27,34
+index.js
+  s_105fee665d1608::t_c0840eac741ddb 7
+plugin.test.mjs
+  s_105fee665d1608::t_b3fd57b68da1c0 214-218,220-228,232-236
+  s_105fee665d1608::t_6152f7d262d6a4 149-157,183-185,189-191,248-250,260-262,289
+  s_105fee665d1608::t_679d7316542fb8 182
+  s_105fee665d1608::t_e4521894f9251b 271,274,276,286-288,290,293
+  s_105fee665d1608::t_f09e546363da9d 23,78,160,164,166-181,187-188,212,237-243,246-247,264-265,283-285
+  s_105fee665d1608::t_2f0382f6821faf 119-120,193-209,211,219,229-231
+  s_105fee665d1608::t_65da1a08b3fbad 213,263
+bridge.mjs
+  s_105fee665d1608::t_df55247fe3415b 7,10,55-62,64,72,76-86,90-92,94-98,101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "153becb7acb23aaefd582ca8efca8429b31c28aa",
+  "prompts": {},
+  "sessions": {
+    "s_105fee665d1608": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b03d-dc8e-7071-95c0-e0e8d66ad5d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Juntao <jijuntao@xiaohongshu.com>"
+    }
+  }
+}
