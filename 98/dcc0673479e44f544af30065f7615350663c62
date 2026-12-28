@@ -1,0 +1,30 @@
+service.mjs
+  s_105fee665d1608::t_97cd98c0daf5af 10,17-19,31-34,58,65-80,234,236-240
+  s_105fee665d1608::t_ed4aa700adf787 241-242,256
+plugin.test.mjs
+  s_105fee665d1608::t_3d9fb30968ac03 122-125,134-140,147
+README.md
+  s_105fee665d1608::t_3d9fb30968ac03 12,33-36,40
+index.js
+  s_105fee665d1608::t_86ef1db48ff227 7
+package-lock.json
+  s_105fee665d1608::t_ef3920547b7452 3,9
+package.json
+  s_105fee665d1608::t_0a177d8a1907da 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "98dcc0673479e44f544af30065f7615350663c62",
+  "prompts": {},
+  "sessions": {
+    "s_105fee665d1608": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b03d-dc8e-7071-95c0-e0e8d66ad5d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Juntao <jijuntao@xiaohongshu.com>"
+    }
+  }
+}
