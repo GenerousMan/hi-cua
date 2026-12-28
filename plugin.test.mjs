@@ -50,7 +50,7 @@ async function mcp(t, devices) {
   return async (tool, args = {}) => {
     const response = await client.callTool({ name: 'cua_' + tool, arguments: args });
     const data = JSON.parse(response.content[0].text);
-    if (data.ok && tool === 'observe')
+    if (data.ok && (tool === 'observe' || tool === 'act'))
       assert.deepEqual(response.content[1], { type: 'image', ...image });
     return data;
   };
@@ -110,6 +110,43 @@ test('MCP discovery, image transport, window binding and switching between devic
   );
 });
 
+test('MCP validates a sequence before input and returns one new observation', async (t) => {
+  const devices = adapter();
+  const call = await mcp(t, devices);
+  await call('devices');
+  const { observationId } = await call('observe', window);
+  const actions = [
+    { type: 'click', x: 2, y: 3 },
+    { type: 'type', text: 'hello' },
+    { type: 'key', key: 'enter' },
+  ];
+  const start = devices.calls.length;
+  const act = (steps) => call('act', { observationId, actions: steps });
+  assert.equal(
+    (await act([...actions, { ...actions[0], windowId: 8 }])).error,
+    'invalid_arguments',
+  );
+  assert.equal((await act([...actions, { ...actions[0], y: 16 }])).error, 'point_out_of_bounds');
+  assert.equal(
+    (await act([...actions, { type: 'type', text: 'a\nb' }])).error,
+    'invalid_arguments',
+  );
+  assert.equal(devices.calls.length, start);
+  const result = await act(actions);
+  assert.equal(result.completedActions, 3);
+  assert.equal(result.tree, 'Card');
+  assert.notEqual(result.observationId, observationId);
+  assert.deepEqual(
+    devices.calls.slice(start),
+    [...actions, { type: 'observe' }].map((step) => [
+      mac.id,
+      { ...step, appId: window.appId, windowId: window.windowId },
+    ]),
+  );
+  assert.equal((await act(actions)).error, 'observe_again');
+  assert.equal((await call('click', { observationId: result.observationId, x: 1, y: 1 })).ok, true);
+});
+
 test('a lost response prevents replay with the previous image', async (t) => {
   const devices = adapter();
   const call = await mcp(t, devices);
@@ -160,6 +197,37 @@ async function extension(t, devices) {
     end: (state, runId = 'turn') => event({ type: 'turn.updated', turn: { runId, state } }),
   };
 }
+
+test('a sequence stops on an uncertain input and distinguishes a failed final capture', async (t) => {
+  const devices = adapter();
+  const { call } = await extension(t, devices);
+  const invoke = devices.invoke.bind(devices);
+  await call('devices');
+  const target = { ...window, deviceId: phone.id };
+  const { observationId } = await call('observe', target);
+  const click = { type: 'click', x: 2, y: 3 };
+  let taps = 0;
+  devices.invoke = async (id, action) => {
+    if (action.type === 'click' && ++taps === 2)
+      return { ok: false, error: 'device_action_failed' };
+    return invoke(id, action);
+  };
+  assert.deepEqual(await call('act', { observationId, actions: [click, click, click] }), {
+    ok: false,
+    error: 'device_action_failed',
+    completedActions: 1,
+    outcome: 'unknown',
+  });
+  assert.equal(taps, 2);
+  const next = await call('observe', target);
+  devices.invoke = async (id, action) =>
+    action.type === 'observe' ? { ok: false, error: 'capture_failed' } : invoke(id, action);
+  assert.deepEqual(await call('act', { observationId: next.observationId, actions: [click] }), {
+    ok: false,
+    error: 'capture_failed',
+    completedActions: 1,
+  });
+});
 
 test('discovery reports paired and unavailable devices without sending them commands', async (t) => {
   const devices = adapter();
@@ -248,7 +316,15 @@ test('independent runs can discover and act on different devices with private fr
   const other = await call('observe', { ...window, deviceId: phone.id }, 'other', {
     goalSession: true,
   });
-  const last = await call('observe', window);
+  const last = await call('act', {
+    observationId: first.observationId,
+    actions: [
+      { type: 'key', key: 'l', modifiers: ['cmd'] },
+      { type: 'type', text: 'example.com' },
+    ],
+  });
+  assert.equal(last.completedActions, 2);
+  assert.deepEqual(await readFile(last.screenshotPath), Buffer.from(image.data, 'base64'));
   await assert.rejects(stat(first.screenshotPath), { code: 'ENOENT' });
   await end('succeeded');
   await assert.rejects(stat(last.screenshotPath), { code: 'ENOENT' });

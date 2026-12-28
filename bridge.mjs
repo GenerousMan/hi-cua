@@ -11,10 +11,8 @@ function connect(ctx, targets) {
   let directory, previous;
 
   return {
-    async invoke(name, args) {
-      const { image, ...data } = await session.invoke(name, args, signal);
-      if (!image) return data;
-
+    invoke: (name, args) => session.invoke(name, args, signal),
+    async saveFrame({ image, tree, ...metadata }) {
       // The plugin tool API returns JSON. Pi reads the latest image on its
       // own Runtime host. No path from the remote device is ever opened.
       signal.throwIfAborted();
@@ -26,7 +24,6 @@ function connect(ctx, targets) {
       if (previous) await rm(previous, { force: true });
       previous = path;
       signal.throwIfAborted();
-      const { tree, ...metadata } = data;
       return {
         ...metadata,
         screenshotPath: path,
@@ -84,12 +81,20 @@ export async function activate(ctx) {
       if (!discovery && session.busy) return { ok: false, error: 'device_busy' };
       if (!discovery) session.busy = true;
       clearTimeout(session.timer);
+      let result;
       try {
-        return await session.invoke(spec.name, input);
+        result = await session.invoke(spec.name, input);
+        return result.image ? await session.saveFrame(result) : result;
       } catch {
-        if (sessions.get(runId) !== session) return { ok: false, error: 'turn_ended' };
-        await close(runId);
-        return { ok: false, error: 'screenshot_unavailable' };
+        const ended = sessions.get(runId) !== session;
+        if (!ended) await close(runId);
+        return {
+          ok: false,
+          error: ended ? 'turn_ended' : 'screenshot_unavailable',
+          ...(result?.completedActions !== undefined && {
+            completedActions: result.completedActions,
+          }),
+        };
       } finally {
         if (!discovery) session.busy = false;
         if (!session.busy && sessions.get(runId) === session) {

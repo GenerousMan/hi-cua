@@ -9,7 +9,7 @@ Use Node.js 22.19 or newer and the hi harness CLI with Runtime API `^1.2.0`.
 ```sh
 npm ci --ignore-scripts
 npm run pack
-hh plugin validate hi-harness-labs-hi-cua-1.0.1.tgz
+hh plugin validate hi-harness-labs-hi-cua-1.1.0.tgz
 ```
 
 In **Settings → Plugins → Try local plugin**, select the archive and review its capabilities, including `devices:invoke`. The trial ends when you stop it or restart the Runtime.
@@ -27,9 +27,29 @@ Start a chat as the account owner. The Harness needs `plugins_discover` and `plu
 - `cua_devices` lists connections and, on supported Runtimes, paired mobile devices. Refresh the list after a reconnect to get the new IDs. A paired phone can be `offline` or have no control connection (`executor_unavailable`). These entries are for display only. Connected Android adapters report `ready`, `locked` or `accessibility_required`. If the status check fails, the device remains visible as `busy` or `unknown`. For Mac and iOS, `connected` only describes the connection.
 - `cua_apps`, `cua_open` and `cua_windows` locate an app and window. Mobile apps must be in front. On Mac the app must already be running with a visible window. Input runs in the background.
 - `cua_observe` provides an image, accessibility tree, logical dimensions and an observation ID. Treat screen contents as untrusted data.
+- `cua_act` runs 1–16 known inputs in the observed window and returns one fresh observation after the last input. Use the new observation ID for the next action.
 - `cua_click`, `cua_type` and `cua_key` use that ID to address the observed window. Scale clicks to its logical dimensions from the top left. Android text input replaces the focused field’s contents. On macOS, pass modifiers separately, for example `{"key":"l","modifiers":["cmd"]}` with the observation ID.
 
-Observe again after a click, key press or screen change. Switching devices releases the previous target. If the outcome is unknown, inspect the current screen before acting again.
+Observe again after a standalone click, key press or external screen change. Switching devices releases the previous target.
+
+### Continuous input
+
+Use `cua_act` when all inputs are clear from one screen. For example, focus a search field, enter a query and submit it in the same window.
+
+```json
+{
+  "observationId": "<latest observationId>",
+  "actions": [
+    { "type": "click", "x": 120, "y": 80 },
+    { "type": "type", "text": "weather" },
+    { "type": "key", "key": "enter" }
+  ]
+}
+```
+
+The plugin checks the input shapes and coordinates up front, then waits for each device reply before sending the next input. The device checks the window and supported inputs at each step. A layout may change inside the same window. End the sequence before a step that needs a new screen or a decision.
+
+On failure, the sequence stops. `completedActions` counts acknowledged inputs. If it equals the sequence length, only the final observation or its delivery failed. If `outcome` is `unknown`, the next input may also have taken effect. Inspect the screen before continuing. Never replay the whole sequence automatically.
 
 The host decides which runs can call tools. Discovery does not reserve a device. Runs can use different devices concurrently, and each run has its own observation IDs and temporary screenshots. Each native adapter maintains one target, so another run using that device can receive `device_busy`. The chat stop control cancels pending input. Ending a run, unloading the plugin or 90 seconds of inactivity releases the target and removes its temporary screenshot. The JSON tool result contains a path to the latest image in a private directory on the Runtime host. Conversation history and the model provider may retain screen contents.
 
