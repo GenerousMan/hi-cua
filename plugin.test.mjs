@@ -119,6 +119,10 @@ test('MCP validates a sequence before input and returns one new observation', as
     { type: 'click', x: 2, y: 3 },
     { type: 'type', text: 'hello' },
     { type: 'key', key: 'enter' },
+    { type: 'long_press', x: 7, y: 1, durationMs: 750 },
+    { type: 'double_click', x: 10, y: 4 },
+    { type: 'swipe', fromX: 1, fromY: 12, toX: 1, toY: 2 },
+    { type: 'drag', fromX: 1, fromY: 2, toX: 18, toY: 2, durationMs: 300 },
   ];
   const start = devices.calls.length;
   const act = (steps) => call('act', { observationId, actions: steps });
@@ -127,13 +131,20 @@ test('MCP validates a sequence before input and returns one new observation', as
     'invalid_arguments',
   );
   assert.equal((await act([...actions, { ...actions[0], y: 16 }])).error, 'point_out_of_bounds');
+  const drag = actions.at(-1);
+  assert.equal((await act([...actions, { ...drag, toX: 32 }])).error, 'point_out_of_bounds');
+  assert.equal((await act([...actions, { ...drag, toX: drag.fromX }])).error, 'invalid_arguments');
+  assert.equal(
+    (await call('long_press', { observationId, x: 1, y: 2, durationMs: 0 })).error,
+    'invalid_arguments',
+  );
   assert.equal(
     (await act([...actions, { type: 'type', text: 'a\nb' }])).error,
     'invalid_arguments',
   );
   assert.equal(devices.calls.length, start);
   const result = await act(actions);
-  assert.equal(result.completedActions, 3);
+  assert.equal(result.completedActions, actions.length);
   assert.equal(result.tree, 'Card');
   assert.notEqual(result.observationId, observationId);
   assert.deepEqual(

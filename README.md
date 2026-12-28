@@ -9,7 +9,7 @@ Use Node.js 22.19 or newer and the hi harness CLI with Runtime API `^1.2.0`.
 ```sh
 npm ci --ignore-scripts
 npm run pack
-hh plugin validate hi-harness-labs-hi-cua-1.1.0.tgz
+hh plugin validate hi-harness-labs-hi-cua-1.2.0.tgz
 ```
 
 In **Settings → Plugins → Try local plugin**, select the archive and review its capabilities, including `devices:invoke`. The trial ends when you stop it or restart the Runtime.
@@ -30,11 +30,14 @@ Start a chat as the account owner. The Harness needs `plugins_discover` and `plu
 - `cua_act` runs 1–16 known inputs in the observed window and returns one fresh observation after the last input. Use the new observation ID for the next action.
 - `cua_click`, `cua_type` and `cua_key` use that ID to address the observed window. Scale clicks to its logical dimensions from the top left. Android text input replaces the focused field’s contents. On macOS, pass modifiers separately, for example `{"key":"l","modifiers":["cmd"]}` with the observation ID.
 
-Observe again after a standalone click, key press or external screen change. Switching devices releases the previous target.
+- `cua_double_click` and `cua_long_press` use `x` and `y`. A long press lasts 800 ms by default (optional `durationMs` from 500 to 2000).
+- `cua_swipe` and `cua_drag` take `fromX`, `fromY`, `toX` and `toY`. Swipe in the direction a finger would move. On Mac a swipe scrolls at the start point along the dominant axis. Drag movement takes 600 ms by default (optional `durationMs` from 100 to 2000).
+
+All gestures require an updated device adapter and the latest observation ID. Use logical window coordinates. On Mac an app may ignore background input. Observe again after a standalone pointer action, key press or external screen change. Switching devices releases the previous target.
 
 ### Continuous input
 
-Use `cua_act` when all inputs are clear from one screen. For example, focus a search field, enter a query and submit it in the same window.
+Use `cua_act` when all inputs are clear from one screen. Use the same fields as the standalone tools, setting `type` to `click`, `double_click`, `long_press`, `swipe`, `drag`, `type` or `key`. For example, focus a search field, enter a query and submit it in the same window.
 
 ```json
 {

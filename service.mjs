@@ -7,13 +7,16 @@ const app = { ...device, appId: id };
 const windowId = z.int().positive();
 const target = {
   observationId: id.describe(
-    'Use the latest observationId. Observe again after each click or key.',
+    'Use the latest observationId. Observe again after standalone pointer input or a key.',
   ),
 };
 const point = z.number().nonnegative().lt(65536);
 const size = z.number().positive().max(65536);
 const dimensions = { width: size, height: size };
 const click = { x: point, y: point };
+const swipe = { fromX: point, fromY: point, toX: point, toY: point };
+const drag = { ...swipe, durationMs: z.int().min(100).max(2000).optional() };
+const longPress = { ...click, durationMs: z.int().min(500).max(2000).optional() };
 const text = { text: z.string().min(1).max(1000) };
 const key = {
   key: z.string().min(1).max(16),
@@ -25,6 +28,10 @@ const key = {
 };
 const inputAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('click'), ...click }),
+  z.strictObject({ type: z.literal('double_click'), ...click }),
+  z.strictObject({ type: z.literal('long_press'), ...longPress }),
+  z.strictObject({ type: z.literal('swipe'), ...swipe }),
+  z.strictObject({ type: z.literal('drag'), ...drag }),
   z.strictObject({ type: z.literal('type'), ...text }),
   z.strictObject({ type: z.literal('key'), ...key }),
 ]);
@@ -48,12 +55,28 @@ const actions = {
     { ...app, windowId },
   ),
   act: tool(
-    'Prefer this for a sequence of known clicks, text and keys in one observed window. Use logical coordinates from the top left. Stop before a step that needs a new screen. Returns the final screenshot, tree and new observationId. On error check completedActions and observe before continuing.',
+    'Prefer this for known inputs in one observed window: click, double_click, long_press, swipe, drag, type and key. Use logical coordinates from the top left. Swipe follows finger motion. Stop before a step that needs a new screen. Returns the final screenshot, tree and new observationId. On error check completedActions and observe before continuing.',
     { observationId: id, actions: z.array(inputAction).min(1).max(16) },
   ),
   click: tool(
     'Click in the observed window. Scale screenshot coordinates to the returned width and height, from the top left.',
     { ...target, ...click },
+  ),
+  double_click: tool('Double-click or double-tap at logical window coordinates.', {
+    ...target,
+    ...click,
+  }),
+  long_press: tool('Press and hold at logical window coordinates, then release (default 800 ms).', {
+    ...target,
+    ...longPress,
+  }),
+  swipe: tool(
+    'Swipe from start to end in logical window coordinates. On Mac this scrolls at the start point. Swipe up to see content below.',
+    { ...target, ...swipe },
+  ),
+  drag: tool(
+    'Press, move and release within the observed window. Use logical coordinates. Movement defaults to 600 ms.',
+    { ...target, ...drag },
   ),
   type: tool('Enter literal text in the focused field. On Android this replaces the field value.', {
     ...target,
@@ -208,9 +231,15 @@ export function createSession(devices, targets = new Set()) {
       } else {
         if (!current || observationId !== current.id) return fail('observe_again');
         const inputs = batch ? fields.actions : [{ type, ...fields }];
+        const outside = (x, y) => x >= current.width || y >= current.height;
         for (const step of inputs) {
-          if (step.type === 'click' && (step.x >= current.width || step.y >= current.height))
-            return fail('point_out_of_bounds');
+          if ('x' in step && outside(step.x, step.y)) return fail('point_out_of_bounds');
+          if ('fromX' in step) {
+            if (outside(step.fromX, step.fromY) || outside(step.toX, step.toY))
+              return fail('point_out_of_bounds');
+            if (step.fromX === step.toX && step.fromY === step.toY)
+              return fail('invalid_arguments');
+          }
           if (batch && step.type === 'type' && /\p{Cc}/u.test(step.text))
             return fail('invalid_arguments');
           if (step.modifiers && selected.platform !== 'macos') return fail('unsupported_action');
@@ -224,7 +253,7 @@ export function createSession(devices, targets = new Set()) {
       const connection = selected;
       let reply;
       for (const command of commands) {
-        pendingInput = ['click', 'type', 'key', 'open'].includes(command.type);
+        pendingInput = !Object.hasOwn(replies, command.type);
         reply = await devices.invoke(connection.id, command, signal);
         if (reply.ok !== true) {
           releaseAfter = true;
