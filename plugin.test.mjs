@@ -20,6 +20,7 @@ function adapter() {
     list: async () => [mac, phone],
     async invoke(id, action) {
       this.calls.push([id, action]);
+      if (action.type === 'status') return { ok: true, accessibility: true };
       if (action.type === 'observe')
         return {
           ok: true,
@@ -74,7 +75,7 @@ test('MCP discovery, image transport, window binding and switching between devic
   assert.equal((await call('click', { ...click, deviceId: phone.id })).error, 'invalid_arguments');
   assert.equal((await call('click', { ...click, y: 16 })).error, 'point_out_of_bounds');
   assert.equal((await call('click', click)).ok, true);
-  assert.deepEqual(devices.calls[1], [
+  assert.deepEqual(devices.calls.at(-1), [
     mac.id,
     { type: 'click', appId: window.appId, windowId: 7, x: 2, y: 3 },
   ]);
@@ -115,7 +116,8 @@ test('a lost response prevents replay with the previous image', async (t) => {
   await call('devices');
   const { observationId } = await call('observe', window);
   let attempts = 0;
-  devices.invoke = async () => {
+  devices.invoke = async (id, action) => {
+    if (action.type === 'release') return { ok: true };
     attempts++;
     throw new Error('disconnected');
   };
@@ -144,34 +146,108 @@ async function extension(t, devices) {
     call: (name, input = {}, runId = 'turn', extra) =>
       handlers.get('cua_' + name)({
         runId,
-        origin: {
-          runId,
-          conversationId: 'c',
-          trigger: { kind: 'human', messageId: 'm' },
-          ...extra,
-        },
+        origin:
+          extra === null
+            ? undefined
+            : {
+                runId,
+                conversationId: 'c',
+                trigger: { kind: 'human', messageId: 'm' },
+                ...extra,
+              },
         input,
       }),
-    end: (state) => event({ type: 'turn.updated', turn: { runId: 'turn', state } }),
+    end: (state, runId = 'turn') => event({ type: 'turn.updated', turn: { runId, state } }),
   };
 }
 
-test('the JSON bridge owns a private image for only the active turn', async (t) => {
+test('discovery reports paired and unavailable devices without sending them commands', async (t) => {
+  const devices = adapter();
+  const { call } = await extension(t, devices);
+  const statuses = ['ready', 'locked', 'accessibility_required', 'unknown', 'busy'];
+  devices.list = async (options) => {
+    assert.equal(options.includePaired, true);
+    return [
+      ...statuses.map((id) => ({ ...phone, id })),
+      { ...phone, id: 'old', connected: false, online: false },
+      { ...phone, id: 'sync', connected: false, online: true },
+    ];
+  };
+  devices.invoke = async (id, action) => {
+    devices.calls.push([id, action.type]);
+    if (id === 'unknown') throw new Error('Disconnected');
+    if (id === 'busy') throw Object.assign(new Error('Busy'), { code: 'conflict' });
+    return { ok: true, accessibility: id !== 'accessibility_required', unlocked: id !== 'locked' };
+  };
+  const list = await call('devices', {}, 'turn', null);
+  assert.deepEqual(
+    list.devices.map((d) => d.status),
+    [...statuses, 'offline', 'executor_unavailable'],
+  );
+  assert.equal((await call('apps', { deviceId: 'old' })).error, 'offline');
+  assert.equal((await call('apps', { deviceId: 'sync' })).error, 'executor_unavailable');
+  assert.deepEqual(
+    devices.calls,
+    statuses.map((id) => [id, 'status']),
+  );
+});
+
+test('concurrent lookups in one run share one list and status probe', async (t) => {
+  const devices = adapter();
+  const { call } = await extension(t, devices);
+  const pending = Promise.withResolvers();
+  let count = 0;
+  devices.list = async () => {
+    count++;
+    return pending.promise;
+  };
+  const first = call('devices');
+  const second = call('devices');
+  pending.resolve([phone]);
+  assert.deepEqual(await first, await second);
+  assert.equal(count, 1);
+  assert.deepEqual(devices.calls, [[phone.id, { type: 'status' }]]);
+  await call('devices');
+  assert.equal(count, 2);
+});
+
+test('a failed action or standalone lookup leaves the phone free for the next run', async (t) => {
+  const devices = adapter();
+  const { call } = await extension(t, devices);
+  const app = { deviceId: phone.id, appId: window.appId };
+  const invoke = devices.invoke.bind(devices);
+  let blocked = 'locked';
+  devices.invoke = async (id, action) => {
+    if (action.type === 'open' && blocked) return { ok: false, error: blocked };
+    if (action.type === 'apps') return { ok: true, apps: [] };
+    if (action.type === 'windows') return { ok: true, windows: [] };
+    return invoke(id, action);
+  };
+  await call('devices');
+  await call('devices', {}, 'other');
+  assert.equal((await call('open', app)).error, blocked);
+  assert.equal((await call('apps', { deviceId: phone.id }, 'other')).ok, true);
+  assert.equal((await call('windows', app)).ok, true);
+  blocked = 'accessibility_required';
+  assert.equal((await call('open', app, 'other')).error, blocked);
+  blocked = undefined;
+  assert.equal((await call('open', app)).ok, true);
+});
+
+test('independent runs can discover and act on different devices with private frames', async (t) => {
   const devices = adapter();
   const { call, end } = await extension(t, devices);
-  assert.equal(
-    (await call('devices', {}, 'turn', { backgroundTask: true })).error,
-    'interactive_chat_required',
-  );
-  assert.equal(
-    (await call('devices', {}, 'turn', { trigger: undefined })).error,
-    'interactive_chat_required',
-  );
-  await call('devices');
-  const first = await call('observe', window);
+  const background = { trigger: { kind: 'platform' }, backgroundTask: true };
+  const list = await call('devices', {}, 'turn', background);
+  assert.equal(list.devices[1].status, 'ready');
+  const first = await call('observe', window, 'turn', background);
   assert.deepEqual(await readFile(first.screenshotPath), Buffer.from(image.data, 'base64'));
   assert.equal((await stat(first.screenshotPath)).mode & 0o077, 0);
-  assert.equal((await call('devices', {}, 'other')).error, 'device_busy');
+  assert.equal((await call('devices', {}, 'other', { trigger: undefined })).ok, true);
+  assert.equal((await call('observe', window, 'other')).error, 'device_busy');
+  const other = await call('observe', { ...window, deviceId: phone.id }, 'other', {
+    goalSession: true,
+  });
   const last = await call('observe', window);
   await assert.rejects(stat(first.screenshotPath), { code: 'ENOENT' });
   await end('succeeded');
@@ -181,22 +257,38 @@ test('the JSON bridge owns a private image for only the active turn', async (t) 
     (await call('click', { observationId: last.observationId, x: 1, y: 1 }, 'other')).error,
     'observe_again',
   );
+  assert.equal(
+    (await call('click', { observationId: other.observationId, x: 1, y: 1 }, 'other')).ok,
+    true,
+  );
+  await end('cancelled', 'other');
+  await assert.rejects(stat(other.screenshotPath), { code: 'ENOENT' });
 });
 
 test('cancelling an in-flight turn aborts the adapter and releases the target', async (t) => {
   const devices = adapter();
   const started = Promise.withResolvers();
+  const releasing = Promise.withResolvers();
   const { call, end } = await extension(t, devices);
   await call('devices');
+  const invoke = devices.invoke.bind(devices);
   devices.invoke = async (id, action, signal) => {
-    if (action.type === 'release') return { ok: true };
+    if (action.type === 'release') return releasing.promise;
     started.resolve(signal);
     await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
     throw new Error('aborted');
   };
   const pending = call('observe', window);
   const signal = await started.promise;
-  await end('cancelling');
+  devices.list = async () => [mac];
+  assert.equal((await call('devices', {}, 'other')).ok, true);
+  assert.equal((await call('devices')).ok, true);
+  const closing = end('cancelling');
+  devices.invoke = invoke;
+  assert.equal((await call('observe', window, 'other')).error, 'device_busy');
+  releasing.resolve({ ok: true });
+  await closing;
   assert.equal(signal.aborted, true);
   assert.equal((await pending).ok, false);
+  assert.equal((await call('observe', window, 'other')).ok, true);
 });

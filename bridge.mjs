@@ -4,14 +4,13 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createSession, tools } from './service.mjs';
 
-function connect(ctx, runId) {
+function connect(ctx, targets) {
   const turn = new AbortController();
   const signal = AbortSignal.any([ctx.signal, turn.signal]);
-  const session = createSession(ctx.devices);
+  const session = createSession(ctx.devices, targets);
   let directory, previous;
 
   return {
-    runId,
     async invoke(name, args) {
       const { image, ...data } = await session.invoke(name, args, signal);
       if (!image) return data;
@@ -53,61 +52,53 @@ function connect(ctx, runId) {
 
 export async function activate(ctx) {
   if (!ctx.devices) throw new Error('This plugin requires a Runtime with device adapters.');
-  let session, timer, draining;
-  let busy = false;
-  function close() {
-    clearTimeout(timer);
-    if (session) {
-      const active = session;
-      session = undefined;
-      draining = active.close();
-    }
-    return draining;
+  const sessions = new Map();
+  const targets = new Set();
+  function close(runId) {
+    const session = sessions.get(runId);
+    if (!session) return;
+    clearTimeout(session.timer);
+    sessions.delete(runId);
+    return session.close();
   }
-  ctx.resources.defer(close);
+  ctx.resources.defer(() => Promise.all([...sessions.keys()].map(close)));
   ctx.hooks.on('conversation', (change) => {
     if (
       change.type === 'turn.updated' &&
-      session &&
-      change.turn.runId === session.runId &&
       ['succeeded', 'failed', 'cancelled', 'unknown_outcome', 'cancelling'].includes(
         change.turn.state,
       )
     )
-      return close();
+      return close(change.turn.runId);
   });
   for (const spec of tools) {
     ctx.tools.register(spec, async ({ runId, origin, input }) => {
-      if (
-        !runId ||
-        !origin ||
-        origin.runId !== runId ||
-        !origin.conversationId ||
-        origin.backgroundTask ||
-        origin.freshBackground ||
-        origin.goalSession ||
-        origin.trigger?.kind !== 'human'
-      )
-        return { ok: false, error: 'interactive_chat_required' };
-
-      if (busy || (session && session.runId !== runId)) return { ok: false, error: 'device_busy' };
-      busy = true;
-      clearTimeout(timer);
+      if (!runId || (origin && origin.runId !== runId)) return { ok: false, error: 'invalid_run' };
+      if (ctx.signal.aborted) return { ok: false, error: 'turn_ended' };
+      let session = sessions.get(runId);
+      if (!session) {
+        session = connect(ctx, targets);
+        sessions.set(runId, session);
+      }
+      const discovery = spec.name === 'cua_devices';
+      if (!discovery && session.busy) return { ok: false, error: 'device_busy' };
+      if (!discovery) session.busy = true;
+      clearTimeout(session.timer);
       try {
-        await draining;
-        ctx.signal.throwIfAborted();
-        session ??= connect(ctx, runId);
         return await session.invoke(spec.name, input);
       } catch {
-        await close();
-        return { ok: false, error: ctx.signal.aborted ? 'turn_ended' : 'screenshot_unavailable' };
+        if (sessions.get(runId) !== session) return { ok: false, error: 'turn_ended' };
+        await close(runId);
+        return { ok: false, error: 'screenshot_unavailable' };
       } finally {
-        busy = false;
-        if (session)
-          timer = setTimeout(
-            () => close()?.catch(() => console.warn('Computer use cleanup failed')),
+        if (!discovery) session.busy = false;
+        if (!session.busy && sessions.get(runId) === session) {
+          clearTimeout(session.timer);
+          session.timer = setTimeout(
+            () => close(runId)?.catch(() => console.warn('Computer use cleanup failed')),
             90000,
           ).unref();
+        }
       }
     });
   }

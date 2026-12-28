@@ -4,7 +4,7 @@ export default {
   manifest: {
     id: 'hi-cua',
     name: 'Computer use',
-    version: '1.0.0',
+    version: '1.0.1',
     kind: 'extension',
     contractVersion: 1,
     implementation: 'implemented',
