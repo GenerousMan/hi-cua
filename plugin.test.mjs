@@ -363,6 +363,93 @@ async function extension(t, devices) {
   };
 }
 
+test('an Android preview follows its chat turn through takeover and handback', async (t) => {
+  const devices = adapter();
+  const base = devices.invoke.bind(devices);
+  const { call, end } = await extension(t, devices);
+  let taps = 0;
+  let manual = false;
+  devices.invoke = async (id, action) => {
+    const reply = await base(id, action);
+    if (action.type === 'status') {
+      const status = { ...reply, runPreview: true, manual };
+      manual = false;
+      return status;
+    }
+    if (action.type === 'apps') return { ...reply, apps: [] };
+    if (action.type === 'click' && ++taps === 2) {
+      manual = true;
+      return { ok: false, error: 'manual_control' };
+    }
+    return reply;
+  };
+  const target = { ...window, deviceId: phone.id };
+  const tap = { type: 'click', x: 1, y: 2 };
+  await call('devices');
+  await call('apps', { deviceId: phone.id });
+  assert.deepEqual(devices.calls.slice(-2), [
+    [phone.id, { type: 'apps' }],
+    [phone.id, { type: 'release' }],
+  ]);
+  await call('devices', {}, 'other');
+  await call('open', { deviceId: phone.id, appId: target.appId });
+  await call('apps', { deviceId: phone.id });
+  assert.equal((await call('observe', target, 'other')).error, 'device_busy');
+  const { observationId } = await call('observe', target);
+  const result = await call('act', { observationId, actions: [tap, tap, tap] });
+  assert.equal(result.error, 'observe_again');
+  assert.match(result.hint, /cua_observe/);
+  assert.equal(result.completedActions, 1);
+  assert.equal(taps, 2);
+  assert.equal((await call('click', { observationId, x: 1, y: 2 })).error, 'observe_again');
+  const fresh = await call('observe', target);
+  assert.ok((await call('click', { observationId: fresh.observationId, x: 1, y: 2 })).ok);
+  await end('succeeded');
+  assert.deepEqual(
+    devices.calls.slice(-10).map(([, { type, runId }]) => [type, runId]),
+    [
+      'open',
+      'apps',
+      'observe',
+      'click',
+      'click',
+      'status',
+      'status',
+      'observe',
+      'click',
+      'release',
+    ].map((type) => [type, type === 'apps' || type === 'status' ? undefined : 'turn']),
+  );
+});
+
+test('Android preview cleanup covers switching devices, idle timeout and errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const devices = adapter();
+  const base = devices.invoke.bind(devices);
+  devices.invoke = async (id, action) => {
+    const reply = await base(id, action);
+    if (action.type === 'status') return { ...reply, runPreview: true };
+    if (action.type === 'key') return { ok: false, error: 'locked' };
+    return reply;
+  };
+  const { call } = await extension(t, devices);
+  const app = { deviceId: phone.id, appId: window.appId };
+  const release = [phone.id, { type: 'release', runId: 'turn' }];
+  await call('devices');
+  await call('open', app);
+  await call('observe', window);
+  assert.deepEqual(devices.calls.at(-2), release);
+  await call('open', app);
+  const count = devices.calls.length;
+  t.mock.timers.tick(90000);
+  await new Promise(setImmediate);
+  assert.deepEqual(devices.calls.slice(count), [release]);
+  await call('devices');
+  await call('open', app);
+  assert.equal((await call('key', { deviceId: phone.id, key: 'back' })).error, 'locked');
+  assert.deepEqual(devices.calls.at(-1), release);
+});
+
 test('a sequence stops on an uncertain input and distinguishes a failed final capture', async (t) => {
   const devices = adapter();
   const { call } = await extension(t, devices);

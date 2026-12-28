@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSession, tools } from './service.mjs';
 
-function connect(ctx, targets) {
+function connect(ctx, targets, runId) {
   const turn = new AbortController();
   const signal = AbortSignal.any([ctx.signal, turn.signal]);
-  const session = createSession(ctx.devices, targets);
+  const session = createSession(ctx.devices, targets, runId);
   let directory, previous;
   let frame = 0;
 
@@ -74,7 +74,7 @@ export async function activate(ctx) {
       if (ctx.signal.aborted) return { ok: false, error: 'turn_ended' };
       let session = sessions.get(runId);
       if (!session) {
-        session = connect(ctx, targets);
+        session = connect(ctx, targets, runId);
         sessions.set(runId, session);
       }
       const discovery = spec.name === 'cua_devices';

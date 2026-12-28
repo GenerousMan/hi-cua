@@ -68,7 +68,7 @@ const actions = {
     { ...device, appId: id.optional(), windowId: windowId.optional() },
   ),
   act: tool(
-    'Run known inputs on one observation. Use logical coordinates from the top left. Mobile swipe pans maps, scrolls lists or moves sliders (optional durationMs). Mobile drag starts with a long press. Mac swipe scrolls without durationMs and drag moves directly. Use long_press for menus or map pins. End the sequence at a screen change or system key. Returns a new observationId, screenshot and tree. In mobile screen mode the final frame follows the actual foreground app. On error check completedActions and observe before continuing.',
+    'Run known inputs on one observation. Use logical coordinates from the top left. Mobile swipe pans maps, scrolls lists or moves sliders (optional durationMs). Mobile drag starts with a long press. Mac swipe scrolls without durationMs and drag moves directly. Use long_press for menus or map pins. End the sequence at a screen change or system key. Returns a new observationId, screenshot and tree. In mobile screen mode the final frame follows the actual foreground app. Check completedActions on error. For manual_control, wait for the user to hand control back before calling cua_observe.',
     { observationId: id, actions: z.array(inputAction).min(1).max(16) },
   ),
   click: tool(
@@ -148,6 +148,7 @@ const focusErrors = new Set([
   'window_not_focused',
   'window_changed',
   'observe_again',
+  'manual_control',
 ]);
 
 function mobile({ platform }) {
@@ -159,45 +160,68 @@ function disconnected(device) {
 }
 
 async function deviceStatus(devices, device, signal) {
-  if (device.connected === false) return disconnected(device);
-  if (device.platform !== 'android') return 'connected';
+  if (device.connected === false) return { status: disconnected(device) };
+  if (device.platform !== 'android') return { status: 'connected' };
   try {
     const reply = await devices.invoke(
       device.id,
       { type: 'status' },
       AbortSignal.any([signal, AbortSignal.timeout(3000)]),
     );
-    if (!reply.ok || typeof reply.accessibility !== 'boolean') return 'unknown';
-    if (!reply.accessibility) return 'accessibility_required';
-    return reply.unlocked === false ? 'locked' : 'ready';
+    if (!reply.ok || typeof reply.accessibility !== 'boolean') return { status: 'unknown' };
+    return {
+      status: !reply.accessibility
+        ? 'accessibility_required'
+        : reply.unlocked === false
+          ? 'locked'
+          : 'ready',
+      runPreview: reply.runPreview === true,
+      manual: reply.manual,
+    };
   } catch (error) {
-    return error?.code === 'conflict' ? 'busy' : 'unknown';
+    return { status: error?.code === 'conflict' ? 'busy' : 'unknown' };
   }
 }
 
-export function createSession(devices, targets = new Set()) {
+async function waitForHandback(devices, connection, signal) {
+  const poll = AbortSignal.any([signal, AbortSignal.timeout(40000)]);
+  while (!poll.aborted) {
+    const { manual } = await deviceStatus(devices, connection, poll);
+    signal.throwIfAborted();
+    if (manual !== true) return manual === false;
+    await sleep(1000, undefined, { signal });
+  }
+  return false;
+}
+
+export function createSession(devices, targets = new Set(), runId) {
   let connections = [];
   let selected, current, listing;
   let busy = false;
   async function discover(signal) {
     const listed = await devices.list({ includePaired: true });
     signal.throwIfAborted();
-    connections = listed;
+    connections = await Promise.all(
+      listed.map(async (device) => ({
+        ...device,
+        ...(await deviceStatus(devices, device, signal)),
+      })),
+    );
+    signal.throwIfAborted();
     if (selected && !connections.some((d) => d.id === selected.id)) {
       targets.delete(selected.id);
       selected = undefined;
       current = undefined;
     }
-    const result = await Promise.all(
-      listed.map(async (device) => ({
-        deviceId: device.id,
-        name: device.name,
-        platform: device.platform,
-        status: await deviceStatus(devices, device, signal),
+    return {
+      ok: true,
+      devices: connections.map(({ id, name, platform, status }) => ({
+        deviceId: id,
+        name,
+        platform,
+        status,
       })),
-    );
-    signal.throwIfAborted();
-    return { ok: true, devices: result };
+    };
   }
 
   async function release() {
@@ -208,7 +232,9 @@ export function createSession(devices, targets = new Set()) {
     try {
       const reply = await devices.invoke(
         previous.id,
-        { type: 'release' },
+        previous.previewRunId
+          ? { type: 'release', runId: previous.previewRunId }
+          : { type: 'release' },
         AbortSignal.timeout(3000),
       );
       if (reply.ok !== true) throw new Error('Failed to release the device');
@@ -252,6 +278,7 @@ export function createSession(devices, targets = new Set()) {
         return fail('invalid_arguments');
       if (type === 'observe' && (fields.appId === undefined) !== (fields.windowId === undefined))
         return fail('invalid_arguments');
+      const query = type === 'apps' || type === 'windows';
       const commands = [];
       if (deviceId) {
         const connection = connections.find((d) => d.id === deviceId);
@@ -274,8 +301,11 @@ export function createSession(devices, targets = new Set()) {
           // Each native adapter has a single observed window until release completes.
           if (targets.has(deviceId)) return fail('device_busy');
           targets.add(deviceId);
-          selected = connection;
-          releaseAfter = type === 'apps' || type === 'windows';
+          selected = {
+            ...connection,
+            previewRunId: connection.runPreview && !query ? runId : undefined,
+          };
+          releaseAfter = query;
         }
         commands.push({ type, ...fields });
       } else {
@@ -322,6 +352,7 @@ export function createSession(devices, targets = new Set()) {
         // Give the last input time to render without slowing down intermediate actions.
         if (batch && command.type === 'observe') await sleep(300, undefined, { signal });
         pendingInput = !Object.hasOwn(replies, command.type);
+        if (connection.previewRunId && !query) command.runId = connection.previewRunId;
         reply = await devices.invoke(connection.id, command, signal);
         if (reply.ok !== true) {
           const reason =
@@ -331,6 +362,18 @@ export function createSession(devices, targets = new Set()) {
           releaseAfter ||= !mobile(connection) || !focusErrors.has(reason);
           // An adapter can report failure after delivering input to the OS.
           const failure = fail(reason, batch ? pendingInput : reply.outcome === 'unknown');
+          if (reason === 'manual_control') {
+            if (connection.runPreview && (await waitForHandback(devices, connection, signal))) {
+              failure.error = 'observe_again';
+              failure.hint =
+                'The user handed control back. Call cua_observe now and continue the original task from the new screen. Do not replay the interrupted sequence.';
+            } else {
+              failure.hint =
+                'The user took control. Wait for them to hand it back, then call cua_observe before continuing.';
+            }
+          }
+          if (reason === 'observe_again')
+            failure.hint = 'Use cua_observe to get a fresh screen before continuing.';
           if (command.type === 'open') {
             const summary = diagnostics.safeParse(reply);
             if (summary.success) return { ...failure, ...summary.data };

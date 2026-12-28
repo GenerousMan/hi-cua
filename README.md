@@ -9,7 +9,7 @@ Use Node.js 22.19 or newer and the hi harness CLI with Runtime API `^1.2.0`.
 ```sh
 npm ci --ignore-scripts
 npm run pack
-hh plugin validate hi-harness-labs-hi-cua-1.4.0.tgz
+hh plugin validate hi-harness-labs-hi-cua-1.5.0.tgz
 ```
 
 In **Settings → Plugins → Try local plugin**, select the archive and review its capabilities, including `devices:invoke`. The trial ends when you stop it or restart the Runtime.
@@ -17,6 +17,8 @@ In **Settings → Plugins → Try local plugin**, select the archive and review 
 Connect a client with an active `hi-cua` adapter for the same account and assistant. Use a signed Mac client built with the Cua Driver. Grant Accessibility and Screen Recording to the client. Run the target app before the task. Background input targets that app’s top window.
 
 The Android 12+ sideload build includes an accessibility service. Pair the app, enable hi harness in system Accessibility settings and unlock the phone to control its foreground app. Build 8 adds full-screen observation and system keys. Full-screen images can include notifications and other visible content. To limit capture to the app window, use a targeted observation. Android 12 and 13 crop it locally and overlays can still appear.
+
+With Background control enabled on a compatible Android adapter, the same tools use the phone’s virtual display. In the chat preview, the user can take control. Taking control stops the current sequence. The plugin waits up to 40 seconds for handback on adapters that report it. On `observe_again`, call `cua_observe` and continue from the new screen. On `manual_control`, wait for the user to hand control back.
 
 The iOS adapter runs on the simulator’s Mac. Start a loopback-only WebDriverAgent runner first. Run `node apps/desktop/dev/ios-computer-use.mjs device.json runner.json` from the host checkout. Use owner-only files (0600). The first holds the paired iOS session (`platform`, `deviceId`, `url`, `token`, `agentId`, `certPem`, `tlsFingerprintSha256` and `pinnedFingerprint`). Both fingerprints must match the TLS public key from pairing. The second records the booted simulator’s `udid` and the runner’s `pid`, `port` and `mjpegPort`.
 
