@@ -1,0 +1,21 @@
+plugin.test.mjs
+  s_105fee665d1608::t_67715452e79c2e 370,376,390,570-576
+service.mjs
+  s_105fee665d1608::t_8993ed89b134c1 301-311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "4a73b84f353bb82c9258192ee1eb663274a6443b",
+  "prompts": {},
+  "sessions": {
+    "s_105fee665d1608": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b03d-dc8e-7071-95c0-e0e8d66ad5d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Juntao <jijuntao@xiaohongshu.com>"
+    }
+  }
+}
