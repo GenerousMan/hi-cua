@@ -298,6 +298,17 @@ export function createSession(devices, targets = new Set(), runId) {
         if (deviceId !== selected?.id) {
           await release();
           signal.throwIfAborted();
+          if (
+            runId &&
+            !query &&
+            connection.platform === 'android' &&
+            connection.runPreview === undefined
+          ) {
+            Object.assign(connection, await deviceStatus(devices, connection, signal));
+            signal.throwIfAborted();
+            if (connection.runPreview === undefined)
+              return fail(connection.status === 'busy' ? 'device_busy' : 'device_unavailable');
+          }
           // Each native adapter has a single observed window until release completes.
           if (targets.has(deviceId)) return fail('device_busy');
           targets.add(deviceId);

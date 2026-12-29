@@ -367,11 +367,13 @@ test('an Android preview follows its chat turn through takeover and handback', a
   const devices = adapter();
   const base = devices.invoke.bind(devices);
   const { call, end } = await extension(t, devices);
+  let probes = 0;
   let taps = 0;
   let manual = false;
   devices.invoke = async (id, action) => {
     const reply = await base(id, action);
     if (action.type === 'status') {
+      if (++probes === 1) throw new Error('Status timeout');
       const status = { ...reply, runPreview: true, manual };
       manual = false;
       return status;
@@ -385,7 +387,7 @@ test('an Android preview follows its chat turn through takeover and handback', a
   };
   const target = { ...window, deviceId: phone.id };
   const tap = { type: 'click', x: 1, y: 2 };
-  await call('devices');
+  assert.equal((await call('devices')).devices[1].status, 'unknown');
   await call('apps', { deviceId: phone.id });
   assert.deepEqual(devices.calls.slice(-2), [
     [phone.id, { type: 'apps' }],
@@ -565,6 +567,13 @@ test('discovery reports paired and unavailable devices without sending them comm
     devices.calls,
     statuses.map((id) => [id, 'status']),
   );
+  const open = (deviceId) => call('open', { deviceId, appId: window.appId });
+  assert.equal((await open('busy')).error, 'device_busy');
+  assert.equal((await open('unknown')).error, 'device_unavailable');
+  assert.deepEqual(devices.calls.slice(statuses.length), [
+    ['busy', 'status'],
+    ['unknown', 'status'],
+  ]);
 });
 
 test('concurrent lookups in one run share one list and status probe', async (t) => {
